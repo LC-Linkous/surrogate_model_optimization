@@ -25,7 +25,8 @@ class swarm:
     # dataFrame,
     # class obj,
     # bool, [int, int, ...]
-    # bool, class obj) 
+    # bool, class obj,
+    # int) 
     #  
     # opt_df contains class-specific tuning parameters
     # NO_OF_PARTICLES: int

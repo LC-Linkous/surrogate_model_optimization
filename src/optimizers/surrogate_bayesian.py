@@ -533,3 +533,11 @@ class BayesianOptimization:
             print(msg)
         else:
             self.parent.debug_message_printout(msg)
+
+
+    def export_configuration(self):
+        # keeping the naming convention for now
+        return {}
+    
+    def import_configuration(self, swarm_export):
+        pass

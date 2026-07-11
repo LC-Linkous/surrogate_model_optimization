@@ -25,7 +25,8 @@ class swarm:
     # dataFrame,
     # class obj,
     # bool, [int, int, ...]
-    # bool, class obj)  
+    # bool, class obj,
+    # int)  
     #  
     # opt_df contains class-specific tuning parameters
     # NO_OF_PARTICLES: int
@@ -488,7 +489,7 @@ class swarm:
 
     def export_swarm(self):
         #These do NOT export.
-        # # These are passed objects created at runtim
+        # # These are passed objects created at runtime
         # self.parent # this is an object in memory at runtime
         # self.surrogateOptimizer =  # this is an object in memory at runtime  
         # self.obj_func =  # this is an object in memory at runtime                                             

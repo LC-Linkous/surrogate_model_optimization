@@ -23,7 +23,8 @@ class swarm:
     # dataFrame,
     # class obj,
     # bool, [int, int, ...]
-    # bool, class obj) 
+    # bool, class obj, 
+    # int) 
     #  
     # opt_df contains class-specific tuning parameters
     # boundary: int. 1 = random, 2 = reflecting, 3 = absorbing,   4 = invisible
@@ -35,7 +36,7 @@ class swarm:
     # w_min: float
     # w_max: float
     # c: float
-    #
+
 
     def __init__(self,  lbound, ubound, targets,E_TOL, maxit,
                  obj_func, constr_func, 
