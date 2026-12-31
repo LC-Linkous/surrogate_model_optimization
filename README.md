@@ -1,5 +1,7 @@
 # surrogate_model_optimization
 
+[![tests](https://github.com/LC-Linkous/surrogate_model_optimization/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/LC-Linkous/surrogate_model_optimization/actions/workflows/tests.yml) [![python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
+
 This repository features the core AntennaCAT optimizer set with surrogate model capabilities. It is specifically for experimental work as features are added for the main [AntennaCAT software](https://github.com/LC-Linkous/AntennaCalculationAutotuningTool) and added as a level of transparency. This repo is, when stable, for unit testing and development. This should NOT be the entry point for testing as it has fewer debug options.  
 
 For the specifics of each optimizer, refer to their repository or branch. The original versions of the optimizers can be found at:
@@ -30,6 +32,7 @@ The surrogate model approximators were originally featured in [bayesian_optimiza
        * [Internal Objective Function Examples](#internal-objective-function-examples)
     * [Target vs. Threshold Configuration](#target-vs-threshold-configuration)
 * [Example Testing](#example-implementations)
+* [Testing](#testing)
 * [References](#references)
 * [Publications and Integration](#publications-and-integration)
 
@@ -196,7 +199,15 @@ Users must create their own constraint function for their problems, if there are
 
 Most optimizers have 4 different types of bounds, Random (Particles that leave the area respawn), Reflection (Particles that hit the bounds reflect), Absorb (Particles that hit the bounds lose velocity in that direction), Invisible (Out of bound particles are no longer evaluated).
 
-Some updates have not incorporated appropriate handling for all boundary conditions. This bug is known and is being worked on. The most consistent boundary type at the moment is Random. If constraints are violated, but bounds are not, currently random bound rules are used to deal with this problem. 
+The swarm optimizers in this repository follow the same boundary rules as their stand-alone repositories:
+* Random (1): an agent that leaves the search space respawns at a random location inside it.
+* Reflection (2): each input that crossed a bound is folded back into the search space by the amount it overshot. pso_python, pso_basic and cat_swarm also reverse the velocity of that input. The other optimizers have no velocity to reverse.
+* Absorb (3): pso_python, pso_basic and cat_swarm stop the input at the bound and set its velocity to zero. The other optimizers stop the agent where the path from its previous location meets the bound.
+* Invisible (4): an agent that leaves the search space is no longer evaluated and does not return. If every agent has left, the run ends early with a warning. Not recommended for sand_cat, where every cat leaves within a few moves.
+
+sand_cat also gives new random values to the inputs that did not cross a bound (Reflection and Absorb), which keeps its search from collapsing onto a few values when there are 5 or more inputs. multi_glods and the Bayesian optimizer do not have selectable boundary types.
+
+If constraints are violated, but bounds are not, random bound rules are used: the agent respawns at a random location that meets the constraints. A location proposed by the surrogate model is clipped to the bounds, and is only evaluated if it meets the constraints.
 
 
 ### Importing and Exporting Optimizer State
@@ -450,6 +461,24 @@ Individual optimizer parameters currently need to be adjusted with optimizer cre
 
 To change the default values of the optimizers or approximation functions, they need to be manually edited within the `IF/ELSE` structure. There are too many variables to have an collection at the top. 
 
+
+
+## Testing
+
+The `tests` folder has checks of the optimizer state machines and of the surrogate model loop. They do not measure how well an optimizer searches, or whether a surrogate model helps. They check the rules that every run has to follow: the run ends, `iter` counts the calls of the real objective function, the reported best was really evaluated with the real objective function (a value predicted by the surrogate model is never reported as a result), nothing outside the bounds or the constraints is evaluated, and failed evaluations are counted and never scored.
+
+The checks cover every optimizer on its own, every base optimizer with each of the ten surrogate models, and every optimizer as the internal optimizer that searches the model.
+
+To run them from the top folder of the repo:
+
+```python
+pip install numpy pandas pytest pytest-timeout
+pytest
+```
+
+The same checks run on GitHub for every push and pull request to this branch (`.github/workflows/tests.yml`), with the versions in `requirements.txt` and with the newest numpy and pandas.
+
+`development_test.py` is not part of these checks because a full run takes too long.
 
 
 ## References
