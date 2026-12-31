@@ -29,30 +29,27 @@ except:# for local, unit testing
     from optimizers.multi_glods.multiglods import multiglods
 
 class multi_glods:
-    # arguments should take the form: 
+        # arguments should take form: 
     # multi_glods([[float, float, ...]], [[float, float, ...]], [[float, ...]], float, int,
     # func, func,
     # dataFrame,
-    # class obj,
-    # bool, [int, int, ...]
-    # bool, class obj) 
+    # class obj, 
+    # bool, [int, int, ...], 
+    # int) 
     #  
     # opt_df contains class-specific tuning parameters
     # BP: float
     # GP: int
     # SF: int
     #
-
-
     def __init__(self, LB, UB, TARGETS, TOL, MAXIT,
-                    obj_func, constr_func, 
-                    opt_df,
-                    parent=None, 
-                    evaluate_threshold=False, obj_threshold=None,
-                    useSurrogateModel=False,  # This optimizer cannot use an internal optimizer
-                    surrogateOptimizer=None,  # used for format streamlining
-                    decimal_limit = 4):      # this is used in this optimizer
-
+                obj_func, constr_func, 
+                opt_df,
+                parent=None, 
+                evaluate_threshold=False, obj_threshold=None,
+                useSurrogateModel=False,  # This optimizer cannot use an internal optimizer
+                surrogateOptimizer=None,  # used for format streamlining
+                decimal_limit = 4):      # this is used in this optimizer
 
         # vars for using surrogate model
         self.useSurrogateModel = useSurrogateModel # bool for if using surrogate model
@@ -99,6 +96,9 @@ class multi_glods:
                 THRESHOLD = np.array(obj_threshold).reshape(-1, 1) #np.array
         
 
+
+
+
         self.init, self.run_ctl, self.alg, \
             self.prob, self.ctl, self.state = \
                 one_time_init(NO_OF_VARS, LB, UB, TARGETS, E_TOL, R_TOL, MAXIT,
@@ -116,28 +116,38 @@ class multi_glods:
         
    
     def call_objective(self, allow_update):
+        # evaluates the objective function at the pending point (if the
+        # state machine has marked one) AND computes the target/threshold
+        # fitness (Ftemp). After this returns, get_latest_eval() and
+        # converged() reflect the evaluation that just happened, BEFORE
+        # the next step() merges it into the archive and advances.
         self.state, self.prob, noErrorBool = f_eval_objective_call(self.state, 
                                                       self.prob, 
                                                       self.ctl,
+                                                      self.alg,
                                                       allow_update)
         return noErrorBool
 
     def export_configuration(self):
-    # def export_glods(self):
         glods_export = {'init': self.init, 'run_ctl': self.run_ctl,
                         'alg': self.alg, 'prob': self.prob,
                         'ctl': self.ctl, 'state': self.state}
         return glods_export
     
-    def import_configuration(self, glods_export):
-    #def import_glods(self, glods_export, obj_func):
+    def import_configuration(self, glods_export, obj_func=None):
         self.init = glods_export['init']
         self.run_ctl = glods_export['run_ctl']
         self.alg = glods_export['alg']
         self.prob = glods_export['prob']
         self.ctl = glods_export['ctl']
         self.state = glods_export['state']
-        #self.ctl['obj_func'] = obj_func ## TODO! ADD THIS BACK
+        if obj_func is not None:
+            self.ctl['obj_func'] = obj_func
+        # Dec 2026: exports made before the best location was tracked can still be loaded
+        if 'F_Gb' not in self.ctl:
+            norms = np.linalg.norm(self.ctl['Flist'], axis=0)
+            self.ctl['F_Gb'] = np.vstack(self.ctl['Flist'][:, np.argmin(norms)])
+            self.ctl['Gb'] = np.vstack(self.prob['Plist'][:, np.argmin(norms)])
 
     # swapping this version out for one that matches the AntennaCAT standard set
     # def complete(self):
@@ -149,14 +159,19 @@ class multi_glods:
         else:
             return self.prob['xtemp']
         
+
     def get_convergence_data(self):
         # used the L2 norm to get the distance from target
         # distance from target at each metric (Flist) has already been handled 
 
-        if len(np.shape(self.ctl['Flist'])) > 1:
-            best_eval = np.linalg.norm(self.ctl['Flist'][:,0])
-        else:
-            best_eval = np.linalg.norm(self.ctl['Flist'])
+        # Dec 2026: commented out, not deleted. Column 0 of Flist is the current POLL CENTER
+        # (see select_pollcenter()), not the best evaluated point.
+        # if len(np.shape(self.ctl['Flist'])) > 1:
+        #     best_eval = np.linalg.norm(self.ctl['Flist'][:,0])
+        # else:
+        #     best_eval = np.linalg.norm(self.ctl['Flist'])
+        # The best evaluated point is kept in ctl['F_Gb']. see f_eval_objective_call()
+        best_eval = np.linalg.norm(self.ctl['F_Gb'])
 
         # return iteration for objective function call.
         #  There's several 'iter' counters.
@@ -167,12 +182,25 @@ class multi_glods:
         return iteration, best_eval 
 
     def get_optimized_soln(self):
-        soln = np.vstack(self.prob['Plist'][:,0])
-        return soln
+        # Dec 2026: commented out, not deleted. Plist column 0 is the current poll center.
+        # # if a pending (not yet merged) evaluation is what triggered
+        # # convergence, report THAT point rather than the stale archive
+        # latest = self.get_latest_eval()
+        # if (latest is not None) and (latest < self.alg['err_tol_stop']):
+        #     return np.vstack(self.prob['xtemp'])
+        # soln = np.vstack(self.prob['Plist'][:,0])
+        # return soln
+        # ctl['Gb'] is updated in call_objective(), so it also covers the pending evaluation.
+        return np.vstack(self.ctl['Gb'])
     
     def get_optimized_outs(self):
-        soln = np.vstack(self.ctl['Flist'][:,0])
-        return soln
+        # Dec 2026: commented out, not deleted. Flist column 0 is the current poll center.
+        # latest = self.get_latest_eval()
+        # if (latest is not None) and (latest < self.alg['err_tol_stop']):
+        #     return np.vstack(self.prob['Ftemp'])
+        # soln = np.vstack(self.ctl['Flist'][:,0])
+        # return soln
+        return np.vstack(self.ctl['F_Gb'])
     
 
     # for plotting
@@ -185,16 +213,38 @@ class multi_glods:
         return x_locations
 
     # funcs from other optimizers in the AntennaCAT set for stop conditions
-    def converged(self):
-       
-        if np.shape(self.ctl['Flist'])[0] == 0:
-            return False
-        elif len(np.shape(self.ctl['Flist'])) > 1:
-            best_eval = np.linalg.norm(self.ctl['Flist'][:,0])
-        else:
-            best_eval = np.linalg.norm(self.ctl['Flist'])
 
-        convergence = best_eval < self.alg['err_tol_stop'] #E_TOL comparison. returns bool
+    def get_latest_eval(self):
+        # L2 norm of the fitness of the MOST RECENTLY evaluated point
+        # (the pending Ftemp computed in call_objective), as opposed to
+        # get_convergence_data(), which reads the merged archive (Flist).
+        # state['eval_return'] == 1 means there is a fresh, un-consumed
+        # evaluation waiting for the next step().
+        if self.state['eval_return'] and np.shape(self.prob['Ftemp'])[0] > 0:
+            return np.linalg.norm(self.prob['Ftemp'])
+        return None
+
+    def converged(self):
+        # check the pending (just-evaluated, not yet merged) point first.
+        # this lets the controller terminate on the evaluation that hit
+        # the tolerance WITHOUT step() consuming it and advancing.
+        # Dec 2026: commented out, not deleted. The second half read Flist column 0 (the poll center).
+        # latest = self.get_latest_eval()
+        # if (latest is not None) and (latest < self.alg['err_tol_stop']):
+        #     return True
+        #
+        # if np.shape(self.ctl['Flist'])[0] == 0:
+        #     return False
+        # elif len(np.shape(self.ctl['Flist'])) > 1:
+        #     best_eval = np.linalg.norm(self.ctl['Flist'][:,0])
+        # else:
+        #     best_eval = np.linalg.norm(self.ctl['Flist'])
+        #
+        # convergence = best_eval < self.alg['err_tol_stop'] #E_TOL comparison. returns bool
+        # return convergence
+        # ctl['F_Gb'] is updated in call_objective(), so the pending evaluation is still seen
+        # before step() consumes it.
+        convergence = np.linalg.norm(self.ctl['F_Gb']) < self.alg['err_tol_stop'] #E_TOL comparison. returns bool
         return convergence
     
     def maxed(self):

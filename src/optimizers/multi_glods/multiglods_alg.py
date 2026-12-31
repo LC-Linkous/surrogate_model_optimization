@@ -66,7 +66,9 @@ def merge(x, F, alfa_ini, radius_ini, Plist,
         alfa = np.hstack([alfa, alfa_ini])
         radius = np.hstack([radius, radius_ini])
         active = np.hstack([active, 1])
-        changes = np.hstack([changes, 1])
+        # Dec 2026: commented out, not deleted. 'changes' is 2D when the poll step made it
+        # changes = np.hstack([changes, 1])
+        changes = np.hstack([np.atleast_2d(changes), [[1]]])
     else:
         if np.min(dist_list, axis=0) != 0:
             index = np.where((dist_list-radius) <= 0)
@@ -79,7 +81,11 @@ def merge(x, F, alfa_ini, radius_ini, Plist,
             pdom = 0
             for i in (np.linspace(1, m_index, m_index)-1):
                 ii = int(i)
-                if np.sum((np.vstack(Flist[:, ii]) >= F).astype(int)) \
+                # Dec 2026: commented out, not deleted. Flist[:, ii] is the ii-th point of the
+                # whole list. The nearby point is index[ii], as in the rest of this loop.
+                # if np.sum((np.vstack(Flist[:, ii]) >= F).astype(int)) \
+                #    == np.shape(F)[0]:
+                if np.sum((np.vstack(Flist[:, index[ii]]) >= F).astype(int)) \
                    == np.shape(F)[0]:
                     if np.shape(active):
                         idom = idom + active[index[ii]]
@@ -91,8 +97,11 @@ def merge(x, F, alfa_ini, radius_ini, Plist,
                         idom = idom + active
                         active = 0
                         if np.shape(alfa):
-                            if alfa[ii] > alfa_new:
-                                alfa_new = alfa[ii]
+                            # Dec 2026: commented out, not deleted. same index slip as above
+                            # if alfa[ii] > alfa_new:
+                            #     alfa_new = alfa[ii]
+                            if alfa[index[ii]] > alfa_new:
+                                alfa_new = alfa[index[ii]]
                                 radius_new = radius
                         else:
                             if alfa > alfa_new:
@@ -115,7 +124,9 @@ def merge(x, F, alfa_ini, radius_ini, Plist,
                 Plist = np.hstack([Plist, x])
                 Flist = np.hstack([Flist, F])
                 active = np.hstack([active, active_new])
-                changes = np.hstack([changes, [[1]]])
+                # Dec 2026: commented out, not deleted. keeps 'changes' 2D in every case
+                # changes = np.hstack([changes, [[1]]])
+                changes = np.hstack([np.atleast_2d(changes), [[1]]])
                 if poll:
                     if np.shape(alfa):
                         alfa = np.hstack([alfa, alfa[0]])
@@ -137,6 +148,14 @@ def select_domlevel(Plist, Flist, alfa_in, active, tol_active_points, level):
     Plist = logical_index_h2d_Plist(active != 0, Plist)
     Flist = logical_index_h2d(active != 0, Flist)
     alfa = logical_index_1d(active != 0, alfa_in)
+
+    # NUMPY 2 SAFETY (June 2026): alfa can arrive here as a 0-d scalar
+    # (e.g. the scalar placeholders from one_time_init, or a single-point
+    # list collapsed by the logical indexing helpers). np.nonzero on a
+    # 0-d array raises a ValueError on NumPy >= 1.25, so coerce to a
+    # 1-d array before the comparison.
+    alfa = np.atleast_1d(np.asarray(alfa))
+
     index = np.nonzero(alfa >= tol_active_points)[0]
     if np.size(index):
 
@@ -186,7 +205,7 @@ def select_domlevel(Plist, Flist, alfa_in, active, tol_active_points, level):
 
     return sel_level, Plist, Flist, alfa
 
-def select_pollcenter(Plist, Flist, alfa, radius, active, tol_active_points, num_decimals): 
+def select_pollcenter(Plist, Flist, alfa, radius, active, tol_active_points, num_decimals):
     level = 0
     sel_level = 0
 
@@ -197,6 +216,15 @@ def select_pollcenter(Plist, Flist, alfa, radius, active, tol_active_points, num
                            tol_active_points, level)
 
         level = level + 1
+
+        # SAFETY (June 2026): if there are no active points with a step
+        # size above the radius tolerance, select_domlevel returns
+        # sel_level = 0 with empty lists regardless of the level, and
+        # this loop would never exit. Return sel_level = 0 with the
+        # lists unchanged so the caller can skip the poll step; the
+        # unsuccessful iteration count then drives a search step instead.
+        if (not sel_level) and (np.size(alfa_aux) == 0):
+            return 0, Plist, Flist, alfa, radius, active
 
     index = alfa_aux.argsort()[::-1]
 
@@ -222,7 +250,7 @@ def select_pollcenter(Plist, Flist, alfa, radius, active, tol_active_points, num
     # Plist = np.round(np.hstack([np.vstack(Plist[:, int(index)]),
     #                Plist[:, 0:int(index)],
     #                Plist[:, (int(index)+1):(mlist)]]), num_decimals)
-
+    
     Flist = np.hstack([np.vstack(Flist[:, int(index)]),
                        Flist[:, 0:int(index)],
                        Flist[:, (int(index)+1):(mlist)]])

@@ -12,19 +12,21 @@
 #   Last update: June 26, 2025
 ##--------------------------------------------------------------------\
 
+
 import numpy as np
 from numpy.random import Generator, MT19937, shuffle
 import sys
-np.seterr(all='raise')
+# overflow, divide-by-zero and invalid values are raised so that they can be caught.
+# underflow only rounds a tiny number to 0, so it is not treated as an error
+np.seterr(all='raise', under='ignore')
 
 class swarm:
     # arguments should take the form: 
     # swarm([[float, float, ...]], [[float, float, ...]], [[float, ...]], float, int,
     # func, func,
     # dataFrame,
-    # class obj,
-    # bool, [int, int, ...]
-    # bool, class obj, 
+    # class obj, 
+    # bool, [int, int, ...], 
     # int) 
     #  
     # opt_df contains class-specific tuning parameters
@@ -42,9 +44,9 @@ class swarm:
                  obj_func, constr_func, 
                  opt_df,
                  parent=None, 
-                 evaluate_threshold=False, obj_threshold=None, 
+                 evaluate_threshold=False, obj_threshold=None,
                  useSurrogateModel=False, surrogateOptimizer=None,
-                 decimal_limit = 4):  
+                 decimal_limit = 4): 
         
         # Optional parent class func call to write out values that trigger constraint issues
         self.parent = parent 
@@ -52,9 +54,12 @@ class swarm:
         self.useSurrogateModel = useSurrogateModel # bool for if using surrogate model
         self.surrogateOptimizer = surrogateOptimizer     # pass in the class for the surrogate model
                                                    # optimizer. this is configured as needed 
+        self.proposal = None      # location proposed by the surrogate model, waiting to be evaluated
 
         self.number_decimals = int(decimal_limit)  # limit the number of decimals
                                         # used in cases where real life has limitations on resolution
+
+
 
         #evaluation method for targets
         # True: Evaluate as true targets
@@ -72,7 +77,6 @@ class swarm:
             else:
                 self.evaluate_threshold = evaluate_threshold #bool
                 self.obj_threshold = np.array(obj_threshold).reshape(-1, 1) #np.array
-        
 
 
         #unpack the opt_df standardized vals
@@ -129,7 +133,6 @@ class swarm:
             self.V  = np.round(np.array(np.multiply(self.rng.random((1,np.max([heightl,widthl]))), vlimit)), self.number_decimals)   
             
 
-
             for i in range(2,int(NO_OF_PARTICLES)+1):
                 
                 M = np.round(np.array(np.multiply(self.rng.random((1,np.max([heightl, widthl]))), variation)+lbound), self.number_decimals)    
@@ -144,7 +147,7 @@ class swarm:
                     np.vstack([self.V,
                                V])    
            
-    
+            
             #randomly classify cats into seeking or tracing. 
                 # 0 = tracing, 1 = seeking
             # MR controls how many cats are tracking (usually a small amount),
@@ -211,7 +214,7 @@ class swarm:
             self.F_Gb = sys.maxsize*np.ones((1,self.output_size))                
             self.Pb = sys.maxsize*np.ones(np.shape(self.M))                 
             self.F_Pb = sys.maxsize*np.ones((NO_OF_PARTICLES,self.output_size))  
-            self.weights = weights
+            self.weights = weights                    
             self.targets = np.array(targets).reshape(-1, 1)                       
             self.maxit = maxit                                             
             self.E_TOL = E_TOL                                              
@@ -224,7 +227,12 @@ class swarm:
             self.boundary = boundary                                       
             self.Flist = []                                                 
             self.Fvals = []                                                 
-            self.Mlast = 1*self.ubound        
+            # limit for the random search for a feasible location
+            self.max_respawn_tries = 10000
+            # the starting locations have to meet the constraints too
+            for i in range(0, NO_OF_PARTICLES):
+                self.random_bound(i)
+            self.Mlast = 1*self.M[0]
 
             self.createCandidateSet = True
             self.candidateCtr = 0             
@@ -235,11 +243,12 @@ class swarm:
             self.evaluateCandidate = False 
                                         
             self.debug_message_printout("swarm successfully initialized")
-
-
-
-
+            
     def minimize_surrogate_model(self):
+        # Fits the surrogate model, and minimizes it with the internal optimizer.
+        # The result is a PREDICTION, so it is not compared with the evaluated results
+        # here. It is saved as self.proposal, and the next call_objective() evaluates it
+        # with the real objective function. Only that value can become the global best.
         canUseSurrogate = False
         if self.parent == None:
             self.debug_message_printout("ERROR: no parent selected. cannot use surrogate model. continuing with optimization")
@@ -249,54 +258,68 @@ class swarm:
             self.debug_message_printout("ERROR: no second optimizer selected. cannot use surrogate model. continuing with optimization")
             return canUseSurrogate           
 
+        # training data: evaluated locations with the fitness found AT those locations.
+        # (self.M has already moved on, so it does not match self.F_Pb.)
+        evaluated = np.linalg.norm(self.F_Pb, axis=1) < sys.maxsize
+        if not np.any(evaluated):
+            return canUseSurrogate
+        # repeated locations can make the model matrix singular
+        x_train, idx = np.unique(self.Pb[evaluated], axis=0, return_index=True)
+        y_train = self.F_Pb[evaluated][idx]
+
         try:
+
             # call up to the parent function to define and fit the surrogate func, 
             # and set up the surrogate optimizer 
-            surrogateOptimizer = self.parent.fit_and_create_surogate(self.M, self.F_Pb,self.surrogateOptimizer)
+            surrogateOptimizer = self.parent.fit_and_create_surogate(x_train, y_train, self.surrogateOptimizer)
 
-
-            best_eval = 10 # set high for testing
-            # sometimes an optimizer doesn't call the objective function, so only print out when it does
-            last_iter = 0
             while not surrogateOptimizer.complete():
                 # step through optimizer processing
-                surrogateOptimizer.step(suppress_output=False)
-
-                # call the objective function, control 
-                # when it is allowed to update and return 
-                # control to optimizer
+                surrogateOptimizer.step(suppress_output=True)
+                # evaluates the surrogate model, not the real objective function
                 surrogateOptimizer.call_objective(allow_update=True)
-                iter, eval = surrogateOptimizer.get_convergence_data()
-                if (eval < best_eval) and (eval != 0):
-                    best_eval = eval
-                if iter > last_iter:
-                    last_iter = iter
 
-            print("************************************************")
-            print("Internal Objective Function Iterations: " + str (iter))
-            print("Internal Best Eval: " + str(best_eval))
+            proposal = np.array(surrogateOptimizer.get_optimized_soln(), dtype=float).reshape(-1)
+            proposal = np.clip(np.round(proposal, self.number_decimals), self.lbound, self.ubound)
 
-            # check if G_best of surrogate optimizer is better than what the main optimizer is finding
-            potential_Gb =  np.array(surrogateOptimizer.get_optimized_soln()).reshape(1 ,-1)
-            potential_F_Gb =  np.array(surrogateOptimizer.get_optimized_outs()).reshape(1 ,-1)
-            if np.linalg.norm(potential_F_Gb) < np.linalg.norm(self.F_Gb):
-                self.F_Gb = np.array(potential_F_Gb)
-                self.Gb = np.array(potential_Gb[0])
-                print("NEW BEST!!!!!!")      
-                print("self.F_Gb")
-                print(self.F_Gb)
-                print("self.Gb")
-                print(self.Gb)
-            
+            # only evaluate a proposal that is new, and that meets the constraints
+            repeated = np.any(np.all(np.abs(x_train - proposal) < 0.5*10.0**(-self.number_decimals), axis=1))
+            if (not repeated) and self.constr_func(proposal):
+                self.proposal = proposal
+
             canUseSurrogate = True
-            
+                
         except Exception as e:
             print(e)
             self.debug_message_printout("ERROR: failed to set up and minimize surrogate model")
 
         return canUseSurrogate
-    
+
+    def evaluate_proposal(self, allow_update):
+        # Evaluates the location proposed by the surrogate model with the real objective
+        # function. allow_update stays 0 afterwards, so step() waits for the evaluation of
+        # the current particle, which has not happened yet.
+        self.allow_update = 0
+        newFVals, noError = self.obj_func(self.proposal, self.output_size)
+        if allow_update:
+            self.iter = self.iter + 1 # every objective function call is counted
+            if noError == True:
+                self.Fvals = np.array(newFVals).reshape(-1, 1)
+                proposalFlist = self.objective_function_evaluation(self.Fvals, self.targets)
+                if np.linalg.norm(proposalFlist) < np.linalg.norm(self.F_Gb):
+                    self.F_Gb = np.array([proposalFlist])
+                    self.Gb = 1*self.proposal
+            self.proposal = None
+            if not self.Active[self.current_particle]:
+                # an agent that left through the invisible boundary is never evaluated,
+                # so there is nothing to wait for. without this the run would hang
+                self.allow_update = 1
+        return noError
+
     def call_objective(self, allow_update):
+        if self.proposal is not None:
+            return self.evaluate_proposal(allow_update)
+
         if self.Active[self.current_particle]:
 
             if self.evaluateCandidate == False:
@@ -311,8 +334,12 @@ class swarm:
                         self.Flist = self.objective_function_evaluation(self.Fvals, self.targets)# abs(self.targets - self.Fvals)
                         self.iter = self.iter + 1
                         self.allow_update = 1
+                        # record the result now, so that the last evaluation is never lost
+                        self.check_global_local(self.Flist, self.current_particle)
                     else:
                         self.allow_update = 0
+                else:
+                    self.failed_evaluation(allow_update)
             else:
                 # evaluating a candidate position
                 # call the objective function. 
@@ -323,14 +350,42 @@ class swarm:
                 # with additional error checking  
 
                 newFVals, noError = self.obj_func(self.candidate_positions[self.candidateCtr], self.output_size)
-                if noError == True:
-                    self.fitness_values[self.candidateCtr] = 1.0*np.hstack(newFVals)
+                if allow_update:
+                    # every objective function call is counted, including candidates
+                    self.iter = self.iter + 1
+                    self.allow_update = 1
+                    if noError == True:
+                        # candidates are ranked by distance from the target (or threshold),
+                        # the same as every other location
+                        candidateFlist = self.objective_function_evaluation(np.array(newFVals).reshape(-1, 1), self.targets)
+                        self.fitness_values[self.candidateCtr] = np.hstack(candidateFlist)
+                        # it has been simulated, so it can be the best location found
+                        self.check_global_local(candidateFlist, self.current_particle,
+                                                self.candidate_positions[self.candidateCtr])
+                    else:
+                        pass # leave as sys.maxsize
                 else:
-                    pass # leave as sys.maxsize
+                    # paused. the same candidate is evaluated again on the next call
+                    self.allow_update = 0
 
 
             return noError# return is for error reporting purposes only
 
+    def failed_evaluation(self, allow_update):
+        # The objective function (e.g., a simulation) reported an error, so there is no
+        # fitness for this location.
+        # * step() must not run on the values left over from the previous evaluation
+        # * the attempt counts as an iteration, because the simulation was called. This
+        #   also means that a run where everything fails still ends at maxit
+        # * the particle is moved to a new location, which the next call evaluates
+        # If allow_update is False nothing changes, so the controller can retry the
+        # same location.
+        self.allow_update = 0
+        if allow_update:
+            self.iter = self.iter + 1
+            point = self.random_feasible_point()
+            if point is not None:
+                self.M[self.current_particle] = point
 
     def objective_function_evaluation(self, Fvals, targets):
         #pass in the Fvals & targets so that it's easier to track bugs
@@ -358,9 +413,9 @@ class swarm:
         if self.evaluate_threshold == True: #THRESHOLD
             ctr = 0
             for i in targets:
-                o_thres = int(self.obj_threshold[ctr]) #force type as err check
-                t = targets[ctr]
-                fv = Fvals[ctr]
+                o_thres = int(self.obj_threshold[ctr].item()) #force type as err check (NumPy 2 safe)
+                t = targets[ctr].item()
+                fv = Fvals[ctr].item()
 
                 if o_thres == 0: #TARGET. default
                     # sets Flist[ctr] as abs distance of  Fvals[ctr] from target
@@ -385,7 +440,7 @@ class swarm:
                         Flist[ctr] = abs(t - fv)
 
                 else: #o_thres == 0. #TARGET. default
-                    self.parent.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
+                    self.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
                     Flist[ctr] = abs(t - fv)
 
                 ctr = ctr + 1
@@ -396,8 +451,19 @@ class swarm:
             Flist = abs(targets - Fvals)
 
         return Flist
+        
 
 
+    def feasible_candidate(self, point):
+        # Candidate positions are simulated too, so they have to stay inside the bounds
+        # and meet the constraints. Used for every boundary type: a candidate is a copy
+        # the cat is considering, so it cannot leave the search space.
+        point = np.clip(np.round(point, self.number_decimals), self.lbound, self.ubound)
+        if not self.constr_func(point):
+            new_point = self.random_feasible_point()
+            if new_point is not None:
+                point = new_point
+        return point
 
     def seeking_mode_create_candidates(self, particle):
         # this is the "resting" function for the cat swarm
@@ -418,10 +484,14 @@ class swarm:
             # new_position = (1+(random sign)*SRD)*current_position
         num_dimensions = len(current_position)
         for i in range(len(self.candidate_positions)):
-            dims_to_change = self.rng.choice(num_dimensions, self.CDC, replace=False)
+            # CDC cannot be larger than the number of dimensions
+            dims_to_change = self.rng.choice(num_dimensions, min(self.CDC, num_dimensions), replace=False)
             for j in dims_to_change:
                 modification = (self.rng.choice([-1, 1])) * self.SRD
                 self.candidate_positions [i][j] += modification
+
+        for i in range(len(self.candidate_positions)):
+            self.candidate_positions[i] = self.feasible_candidate(self.candidate_positions[i])
 
         if self.SPC== True: # add current cat into the pool
             self.candidate_positions  = np.vstack((self.candidate_positions, current_position))
@@ -444,22 +514,20 @@ class swarm:
 
         # Compute the L2 norm of each row
         l2_norms = np.linalg.norm(self.fitness_values, axis=1)
-        # Check if all L2 norms are the same
-        all_norms_same = np.all(l2_norms == l2_norms[0])
 
+        # candidates that could not be evaluated are still at the sys.maxsize placeholder.
+        # They cannot be selected, and must not stretch the range used for the others.
+        usable = l2_norms < sys.maxsize
+        if not np.any(usable):
+            return # nothing could be evaluated. the cat stays where it is
 
-        self.candidate_probability = np.ones(len(self.fitness_values))/len(self.fitness_values)
-        if all_norms_same == False: #calculate probability
-            idx = 0
-            # prob = {abs(fitness_cat-fitness_max)}/{fitness_max - fitness_min}
-            for c in self.candidate_positions :
-                FS_cat = l2_norms[idx]
-                FSmin = np.min(l2_norms)
-                FSmax = np.max(l2_norms)
-                FSb =  FSmax# max bc minimization problem
-                self.candidate_probability [idx] = abs(FS_cat-FSb)/abs(FSmax-FSmin)
-                idx = idx + 1
-        
+        FSmin = np.min(l2_norms[usable])
+        FSmax = np.max(l2_norms[usable]) # max bc minimization problem
+        self.candidate_probability = usable.astype(float)
+        if FSmax != FSmin:
+            # prob = abs(fitness_cat-fitness_max)/(fitness_max - fitness_min)
+            self.candidate_probability[usable] = np.abs(l2_norms[usable]-FSmax)/(FSmax-FSmin)
+
         # normalize the probability so it adds to 1
         self.candidate_probability  = self.candidate_probability / np.sum(self.candidate_probability )
         # Randomly select new position
@@ -479,9 +547,9 @@ class swarm:
         new_V = np.add(old_V, self.rng.random()*np.hstack(self.weights)*np.subtract(np.hstack(self.Gb), self.M[particle]))
 
         self.V[particle] = np.round(new_V, self.number_decimals) # multiply so not just a mem. address copy
-        # new loca
+        # new location
         # new_M = old_M + new_V
-        self.M[particle] = self.M[particle]+new_V
+        self.M[particle] = np.round(self.M[particle]+new_V, self.number_decimals)
 
     
     def check_bounds(self, particle):
@@ -492,48 +560,67 @@ class swarm:
                 update = i+1        
         return update
 
-    def random_bound(self, particle):
-        # If particle is out of bounds, bring the particle back in bounds
-        # The first condition checks if constraints are met, 
-        # and the second determins if the values are to large (positive or negitive)
-        # and may cause a buffer overflow with large exponents (a bug that was found experimentally)
-        update = self.check_bounds(particle) or not self.constr_func(self.M[particle])
-        if update > 0:
-            while (self.check_bounds(particle) > 0) or (self.constr_func(self.M[particle]) == False):
-                variation = self.ubound - self.lbound
-                self.M[particle] = np.round(
-                    np.squeeze(
-                        self.rng.random() *
-                        np.multiply(np.ones((1, np.shape(self.M)[1])), variation) +
-                        self.lbound
-                    ), self.number_decimals)
+    def random_feasible_point(self):
+        # Draw a new location that is inside the bounds AND meets the constraints.
+        # Every dimension gets its own random number. (One number shared by all
+        # dimensions only reaches points on the line from lbound to ubound, so a
+        # feasible region away from that line could never be found.)
+        # Returns None if nothing feasible is found in max_respawn_tries draws.
+        variation = self.ubound - self.lbound
+        for i in range(0, self.max_respawn_tries):
+            point = np.round(self.rng.random(len(self.lbound))*variation + self.lbound, self.number_decimals)
+            # rounding can step just outside of a narrow range
+            point = np.clip(point, self.lbound, self.ubound)
+            if self.constr_func(point):
+                return point
+        return None
 
-            
-    def reflecting_bound(self, particle):        
-        update = self.check_bounds(particle)
-        constr = self.constr_func(self.M[particle])
-        if (update > 0) and constr:
-            self.M[particle] = 1*self.Mlast
-            NewV = np.multiply(-1,self.V[update-1,particle])
-            self.V[update-1,particle] = NewV
-        if not constr:
-            self.random_bound(particle)
+    def random_bound(self, particle):
+        # If particle is out of bounds, or does not meet the constraints, respawn it
+        # at a random location that does.
+        if (self.check_bounds(particle) > 0) or not self.constr_func(self.M[particle]):
+            point = self.random_feasible_point()
+            if point is None:
+                # fall back to the best location this particle has already evaluated
+                if np.linalg.norm(self.F_Pb[particle]) < sys.maxsize:
+                    point = 1*self.Pb[particle]
+                else:
+                    msg = "ERROR: no location that meets the constraints was found in " + \
+                        str(self.max_respawn_tries) + " random tries. Check constr_func and the bounds."
+                    self.debug_message_printout(msg)
+                    raise RuntimeError(msg)
+            self.M[particle] = point
+
+    def reflecting_bound(self, particle):
+        # The particle bounces off of the bound: the overshoot is folded back into the
+        # search space, and the velocity is reversed in each dimension that crossed.
+        crossed = (self.M[particle] < self.lbound) | (self.M[particle] > self.ubound)
+        if np.any(crossed):
+            self.V[particle, crossed] = -1*self.V[particle, crossed]
+            # fold the overshoot back from the wall it crossed, in every dimension
+            width = self.ubound - self.lbound
+            width = np.where(width == 0, 1.0, width)
+            offset = np.mod(self.M[particle] - self.lbound, 2*width)
+            self.M[particle] = np.round(self.lbound + np.where(offset > width, 2*width - offset, offset), self.number_decimals)
+            self.M[particle] = np.clip(self.M[particle], self.lbound, self.ubound)
+        # respawn if the constraints are not met
+        self.random_bound(particle)
 
     def absorbing_bound(self, particle):
-        update = self.check_bounds(particle)
-        constr = self.constr_func(self.M[particle])
-        if (update > 0) and constr:
-            self.M[particle] = 1*self.Mlast
-            self.V[particle,update-1] = 0
-        if not constr:
-            self.random_bound(particle)
+        # The particle stops at the bound, and loses its velocity in each dimension
+        # that crossed.
+        crossed = (self.M[particle] < self.lbound) | (self.M[particle] > self.ubound)
+        if np.any(crossed):
+            self.V[particle, crossed] = 0
+            self.M[particle] = np.clip(self.M[particle], self.lbound, self.ubound)
+        # respawn if the constraints are not met
+        self.random_bound(particle)
 
     def invisible_bound(self, particle):
-        update = self.check_bounds(particle) or not self.constr_func(self.M[particle]) 
-        if update > 0:
-            self.Active[particle] = 0  
-        else:
-            pass          
+        if (self.check_bounds(particle) > 0) or not self.constr_func(self.M[particle]):
+            self.Active[particle] = 0
+            if self.all_inactive():
+                self.debug_message_printout("WARNING: every particle has left the search space (INVISIBLE boundary). Ending the optimization early.")
 
     def handle_bounds(self, particle):
         if self.boundary == 1:
@@ -547,16 +634,20 @@ class swarm:
         else:
             self.debug_message_printout("Error: No boundary is set!")
 
-    def check_global_local(self, Flist, particle):
+    def check_global_local(self, Flist, particle, position=None):
+        # position is only needed when it is not the current location of the particle
+        # (i.e., when a candidate was evaluated)
+        if position is None:
+            position = self.M[particle]
 
         if np.linalg.norm(Flist) < np.linalg.norm(self.F_Gb):
             self.F_Gb = np.array([Flist])
-            self.Gb = np.array(self.M[particle])
+            self.Gb = np.array(position)
         
         if np.linalg.norm(Flist) < np.linalg.norm(self.F_Pb[particle]):
             self.F_Pb[particle] = np.squeeze(Flist)
-            self.Pb[particle] = self.M[particle]
-    
+            self.Pb[particle] = position
+
     def converged(self):
         convergence = np.linalg.norm(self.F_Gb) < self.E_TOL
         return convergence
@@ -565,10 +656,15 @@ class swarm:
         max_iter = self.iter >= self.maxit
         return max_iter
     
+    def all_inactive(self):
+        # With the INVISIBLE boundary (4), particles that leave are not evaluated again.
+        # Once all of them have left, iter cannot advance, so the run has to end.
+        return not np.any(self.Active)
+
     def complete(self):
-        done = self.converged() or self.maxed()
+        done = self.converged() or self.maxed() or self.all_inactive()
         return done
-    
+
     def step(self, suppress_output):
         if not suppress_output:
             msg = "\n-----------------------------\n" + \
@@ -589,12 +685,13 @@ class swarm:
             
         if self.allow_update: # The first time step is called, this is false
             if self.Active[self.current_particle]:
-                # save global best
-                self.check_global_local(self.Flist,self.current_particle)
                 # split cats into tracing and seeking
                     # this combines the update_velocity and update_point in the pso_python repos
                 if self.cat_mode[self.current_particle] == 0: #tracing
+                    # last location, used by the absorbing boundary
+                    self.Mlast = 1*self.M[self.current_particle]
                     self.tracing_mode(self.current_particle)
+                    self.handle_bounds(self.current_particle)
 
                     # remove this after debug
                     #self.doneCandidateIteration == True
@@ -622,15 +719,12 @@ class swarm:
                         self.doneCandidateIteration = True
                         # create a new list next time a particle is in seeking mode
                         self.createCandidateSet = True
-
-
-                self.handle_bounds(self.current_particle)
+                    # seeking cats need no boundary check. the candidates are always feasible
 
             if self.doneCandidateIteration == True:
                 self.current_particle = self.current_particle + 1
             if self.current_particle == self.number_of_particles:
                 if self.useSurrogateModel == True:
-                    print("MINIMIZING SURROGATE MODEL")
                     self.minimize_surrogate_model()
                 self.current_particle = 0
 
@@ -679,7 +773,7 @@ class swarm:
             'create_candidate_set': [self.createCandidateSet],
             'candidate_ctr': [self.candidateCtr],          
             'candidate_positions': [self.candidate_positions],
-            'candidate_probabiity': [self.candidate_probability],     
+            'candidate_probability': [self.candidate_probability],     
             'fitness_values': [self.fitness_values],
             'done_candidate_iter': [self.doneCandidateIteration],    
             'eval_candidate': [self.evaluateCandidate],
@@ -731,7 +825,7 @@ class swarm:
         self.createCandidateSet = bool(swarm_export['create_candidate_set'][0]) 
         self.candidateCtr = int(swarm_export['candidate_ctr'][0])              
         self.candidate_positions = np.array(swarm_export['candidate_positions'][0]) 
-        self.candidate_probability = (swarm_export['candidate_probabiity'][0])    
+        self.candidate_probability = np.array(swarm_export['candidate_probability'][0])    
         self.fitness_values = np.array(swarm_export['fitness_values'][0]) 
         self.doneCandidateIteration = bool(swarm_export['done_candidate_iter'][0])      
         self.evaluateCandidate = bool(swarm_export['eval_candidate'][0])   
@@ -753,6 +847,8 @@ class swarm:
         
 
     def get_obj_inputs(self):
+        if self.proposal is not None:
+            return self.proposal
         return np.vstack(self.M[self.current_particle])
         
     def get_convergence_data(self):
@@ -780,4 +876,3 @@ class swarm:
             print(msg)
         else:
             self.parent.debug_message_printout(msg)
-

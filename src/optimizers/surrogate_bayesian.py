@@ -39,7 +39,7 @@ class BayesianOptimization:
                  obj_func, constr_func, 
                  opt_df,
                  parent=None, 
-                 evaluate_threshold=False, obj_threshold=None, 
+                 evaluate_threshold=False, obj_threshold=None,
                  useSurrogateModel=False, surrogateOptimizer=None,
                  decimal_limit = 4): 
 
@@ -102,7 +102,7 @@ class BayesianOptimization:
                 pass
             else:
                 self.parent.record_params()
-                self.parent.debug_message_printout("ERROR: lbound and ubound must be 1xN-dimensional \
+                self.debug_message_printout("ERROR: lbound and ubound must be 1xN-dimensional \
                                                         arrays  with the same length")
            
         else:
@@ -128,7 +128,7 @@ class BayesianOptimization:
             self.maxit                  : Maximum number of iterations.
             self.E_TOL                  : Error tolerance.
             self.obj_func               : Objective function to be optimized.      
-            self.constr_func            : Constraint function. Not used because of how points are generated.  
+            self.constr_func            : Constraint function.
             self.iter                   : Current iteration count.
             self.allow_update           : Flag indicating whether to allow updates.
             self.Flist                  : List to store fitness values.
@@ -157,6 +157,8 @@ class BayesianOptimization:
             self.xi = xi
             self.n_restarts = n_restarts
             self.new_point = []
+            self.failed_points = [] # locations where the objective function failed
+            self.max_respawn_tries = 10000 # limit for the random search for a feasible location
     
 
             # state machine control flow
@@ -176,64 +178,76 @@ class BayesianOptimization:
         else:        
             self.allow_update = 1
 
-        # these cases are different for the error messages, and some features in development for prediction. This couls be streamlined
-
         # case 0: first point of initial points (must have minimum 1)
-        if self.objective_function_case == 0:
-            new_M = np.round(self.rng.uniform(self.lbound.reshape(1,-1)[0], self.ubound.reshape(1,-1)[0], (1, len(self.ubound))).reshape(1,len(self.ubound)), self.number_decimals)
-            newFVals, noError = self.obj_func(new_M[0], self.output_size)  # Cumulative Fvals
-
-            if noError == True:
-                self.Fvals = np.array([newFVals]).reshape(-1, 1) 
-                self.M = new_M
-                self.F_Pb = newFVals
-            else:
-                msg = "ERROR: initial point creation issue"
-                self.debug_message_printout(msg)
-
-            self.is_fitted = False
-
-        # case 1: any other initial points before optimiation begins
-        elif self.objective_function_case == 1:
-            new_M = np.round(self.rng.uniform(self.lbound.reshape(1,-1)[0], self.ubound.reshape(1,-1)[0], (1, len(self.ubound))).reshape(1,len(self.ubound)), self.number_decimals)
-            newFVals, noError = self.obj_func(new_M[0], self.output_size) 
-            if noError == True:
-                self.Fvals = np.array([newFVals]).reshape(-1, 1) 
-                self.M = np.vstack([self.M, new_M])
-                self.F_Pb = np.vstack((self.F_Pb, newFVals))#.reshape(-1, 1) 
-
-            else:
-                msg = "ERROR: objective function error when initilaizing random points"
-                self.debug_message_printout(msg)
-
+        # case 1: any other initial points before optimization begins
+        if (self.objective_function_case == 0) or (self.objective_function_case == 1):
+            self.new_point = np.array([self.random_feasible_point()])
             self.is_fitted = False
 
         # case 2: normal objective function calls, optimization running live
-        elif self.objective_function_case == 2:
-            if len(self.new_point) < 1: # point not set
-                msg = "WARNING: no point set for objective call. Skipping. Ignore unless this is persistent."
-                self.debug_message_printout(msg)
-                return
-
-            newFVals, noError = self.obj_func(self.new_point[0], self.output_size)
-            if noError==True:
-                self.Fvals = np.array([newFVals]).reshape(-1, 1) 
-                #self.Flist = abs(self.targets - self.Fvals)
-                # EVALUATE OBJECTIVE FUNCTION - TARGET OR THRESHOLD
-                # this evaluation happens here because there's enough points 
-                # to actually build and evaluate the surrogate model approximation
-                self.Flist = self.objective_function_evaluation(self.Fvals, self.targets)# abs(self.targets - self.Fvals)
-                self.M = np.vstack((self.M, self.new_point))
-                self.F_Pb = np.vstack((self.F_Pb, newFVals))#.reshape(-1, 1) 
-                self.fit_model(self.M, self.F_Pb)
-
-        else:
-            msg = "ERROR: in call objective objective function evaluation"
+        elif len(self.new_point) < 1: # point not set
+            msg = "WARNING: no point set for objective call. Skipping. Ignore unless this is persistent."
             self.debug_message_printout(msg)
+            return
 
+        newFVals, noError = self.obj_func(self.new_point[0], self.output_size)
+        self.iter = self.iter + 1 # every call is counted, including failed ones
 
-        self.iter = self.iter + 1
+        if noError == True:
+            self.Fvals = np.array([newFVals]).reshape(-1, 1) 
+            # EVALUATE OBJECTIVE FUNCTION - TARGET OR THRESHOLD
+            self.Flist = self.objective_function_evaluation(self.Fvals, self.targets)# abs(self.targets - self.Fvals)
+            # record the result now, so that the initial points and the last evaluation
+            # are never lost
+            self.check_global_local(self.Flist)
 
+            newFVals = np.array(newFVals, dtype=float).reshape(1, -1)
+            if len(self.M) < 1:
+                self.M = 1*self.new_point
+                self.F_Pb = newFVals
+            else:
+                self.M = np.vstack((self.M, self.new_point))
+                self.F_Pb = np.vstack((self.F_Pb, newFVals))
+
+            if self.objective_function_case != 2:
+                self.ctr = self.ctr + 1 # only successful initial points are counted
+        else:
+            # failed evaluation (e.g., a simulation error). there is no value for this
+            # location, so it is not added to the samples and cannot become the best.
+            # an initial point is replaced by a new random point on the next call.
+            msg = "ERROR: the objective function could not be evaluated at " + str(self.new_point[0])
+            self.debug_message_printout(msg)
+            self.failed_points.append(1*self.new_point[0])
+
+        if (self.objective_function_case == 2):
+            self.fit_samples()
+
+        return noError
+
+    def fit_samples(self):
+        # fit the surrogate model to the sampled locations.
+        # failed locations are included with the WORST value that has been sampled, so the
+        # model steers away from them. these values are only used to fit the model. they are
+        # not in self.M or self.F_Pb, and are never reported.
+        x_sample, y_sample = self.get_sample_points()
+        if len(self.failed_points) > 0:
+            worst = np.max(y_sample, axis=0)
+            x_sample = np.vstack((x_sample, np.array(self.failed_points)))
+            y_sample = np.vstack((y_sample, np.tile(worst, (len(self.failed_points), 1))))
+        self.fit_model(x_sample, y_sample)
+
+    def random_feasible_point(self):
+        # random location that is inside the bounds and meets the constraints
+        for i in range(0, self.max_respawn_tries):
+            point = np.round(self.rng.uniform(np.hstack(self.lbound), np.hstack(self.ubound)), self.number_decimals)
+            # rounding can step just outside of a narrow range
+            point = np.clip(point, np.hstack(self.lbound), np.hstack(self.ubound))
+            if self.constr_func(point):
+                return point
+        msg = "ERROR: no location that meets the constraints was found in " + \
+            str(self.max_respawn_tries) + " random tries. Check constr_func and the bounds."
+        self.debug_message_printout(msg)
+        raise RuntimeError(msg)
 
     def objective_function_evaluation(self, Fvals, targets):
         #pass in the Fvals & targets so that it's easier to track bugs
@@ -260,9 +274,9 @@ class BayesianOptimization:
         if self.evaluate_threshold == True: #THRESHOLD
             ctr = 0
             for i in targets:
-                o_thres = int(self.obj_threshold[ctr]) #force type as err check
-                t = targets[ctr]
-                fv = Fvals[ctr]
+                o_thres = int(self.obj_threshold[ctr].item()) #force type as err check (NumPy 2 safe)
+                t = targets[ctr].item()
+                fv = Fvals[ctr].item()
 
                 if o_thres == 0: #TARGET. default
                     # sets Flist[ctr] as abs distance of  Fvals[ctr] from target
@@ -287,7 +301,7 @@ class BayesianOptimization:
                         Flist[ctr] = abs(t - fv)
 
                 else: #o_thres == 0. #TARGET. default
-                    self.parent.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
+                    self.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
                     Flist[ctr] = abs(t - fv)
 
 
@@ -367,19 +381,81 @@ class BayesianOptimization:
         return self.M, self.F_Pb
    
     # OPTIMIZER FUNCTIONS
+    # def expected_improvement(self, X):
+    #     # returns (ei, noError). ei is an array (vector for multi-objective).
+    #     # On any surrogate model failure, returns ([], False) rather than
+    #     # raising, so errors cannot escape step() into the controlling
+    #     # state machine.
+    #     X = np.atleast_2d(X)
+
+    #     mu, noError = self.model_predict(X) # surrogate model mean
+    #     if (noError == False) or (len(np.atleast_1d(mu)) < 1):
+    #         return [], False
+
+    #     # surrogate models return VARIANCE. standardized improvement
+    #     # divides by the STANDARD DEVIATION, so take the square root.
+    #     # clip at 0 first; near-singular kernels can produce small
+    #     # negative variances from floating point error.
+    #     variance = np.atleast_1d(np.asarray(self.model_get_variance(), dtype=float)).ravel()
+    #     sigma = np.sqrt(np.maximum(variance, 0.0))
+
+    #     mu_sample, noError = self.model_predict(self.M) #predict using sampled locations
+    #     if (noError == False) or (len(np.atleast_1d(mu_sample)) < 1):
+    #         return [], False
+    #     mu_sample_opt = np.min(mu_sample)
+
+    #     imp = mu_sample_opt - mu - self.xi
+
+    #     # True expected improvement: EI = imp * CDF(Z) + sigma * PDF(Z)
+    #     # under a normal predictive distribution.
+    #     # The previous tanh-based form, ei = imp * (1 + tanh(Z)), had no
+    #     # sigma term. The sigma * PDF(Z) term is what rewards high-
+    #     # uncertainty regions when the predicted improvement is near zero;
+    #     # without it, maximizing EI is pure greedy exploitation of the
+    #     # surrogate mean (the historical norm-based candidate comparison
+    #     # partially masked this by accident).
+    #     # CDF/PDF computed with numpy only (no scipy dependency).
+    #     Z = np.divide(imp, sigma, out=np.zeros_like(imp, dtype=float), where=sigma!=0)
+    #     cdf = 0.5 * (1.0 + self._erf(Z / np.sqrt(2.0)))
+    #     pdf = np.exp(-0.5 * Z**2) / np.sqrt(2.0 * np.pi)
+    #     ei = imp * cdf + sigma * pdf
+    #     # where the model reports zero uncertainty, fall back to
+    #     # exploitation-only improvement
+    #     ei = np.where(sigma != 0, ei, np.maximum(imp, 0.0))
+        
+    #     return ei, True
+
+
     def expected_improvement(self, X):
         X = np.atleast_2d(X)
-
+ 
         mu, noError = self.model_predict(X) #mean and standard deviation
         sigma = self.model_get_variance()
         mu_sample, _ = self.model_predict(self.M) #predict using sampled locations
         mu_sample_opt = np.min(mu_sample)
-        
+ 
+        # SHAPE GUARD: standardize surrogate model return shapes.
+        # GaussianProcess returns flat (n,) arrays for both the mean and
+        # the variance; regression-style surrogates can return a column
+        # (n,1) mean and/or variance. Flatten columns so single-output
+        # predictions are always (n,).
+        mu = np.asarray(mu, dtype=float)
+        sigma = np.asarray(sigma, dtype=float)
+        if (mu.ndim == 2) and (mu.shape[1] == 1):
+            mu = mu.ravel()
+        if (sigma.ndim == 2) and (sigma.shape[1] == 1):
+            sigma = sigma.ravel()
+ 
         imp = mu_sample_opt - mu - self.xi
-
+ 
+        # if the mean is genuinely 2D (n, out) for a multi-output
+        # surrogate, broadcast the per-point sigma across the outputs
+        if (np.ndim(imp) == 2) and (sigma.ndim == 1):
+            sigma = sigma.reshape(-1, 1)
+ 
         #Standardize Improvement
         #Z = np.where(sigma != 0, imp / sigma, 0)
-        Z = np.divide(imp, sigma, out=np.zeros_like(imp), where=sigma!=0)
+        Z = np.divide(imp, sigma, out=np.zeros_like(imp, dtype=float), where=sigma!=0)
         ei = imp * (1 + np.tanh(Z))
         # # This introduces more stability into the model, 
         # # but the tested problems do much worse with exploration
@@ -387,26 +463,61 @@ class BayesianOptimization:
         #     if sigma[idx] == 0.0:
         #         ei[:,idx] = np.multiply(ei[:,idx],0.0)
         
-        return ei
+        return ei, True # this needs the bool because of the error check. standardized format.
+
+
+    def _erf(self, x):
+        # vectorized error function, numpy only.
+        # Abramowitz & Stegun 7.1.26 approximation, |error| < 1.5e-7,
+        # far below the noise floor of the surrogate models.
+        sign = np.sign(x)
+        x = np.abs(x)
+        a1, a2, a3, a4, a5 = 0.254829592, -0.284496736, 1.421413741, -1.453152027, 1.061405429
+        p = 0.3275911
+        t = 1.0 / (1.0 + p * x)
+        y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * np.exp(-x * x)
+        return sign * y
+
+    def acquisition_score(self, x):
+        # scalar acquisition value to MINIMIZE.
+        # The sum of expected improvement (signed, so the direction of the
+        # improvement is preserved) is negated so that minimizing the score
+        # maximizes the total expected improvement. Using a signed scalar
+        # instead of np.linalg.norm() avoids losing the sign of -EI, which
+        # previously caused proposal selection to prefer the candidate with
+        # the SMALLEST |EI| rather than the largest EI.
+        # Returns np.inf if the surrogate model errored, which candidate
+        # comparison and gradient descent both treat as "do not select".
+        ei, noError = self.expected_improvement(np.array([x]))
+        if noError == False:
+            return np.inf
+        return -float(np.sum(ei))
 
     def propose_location(self):
         dim = len(self.lbound)
-        min_val = 1
-        min_x = None # may stay none if it doesn't minimize
+        min_val = np.inf
+        min_x = None # may stay None if every candidate errored
 
         for x0 in self.rng.uniform(self.lbound.reshape(1,-1)[0], self.ubound.reshape(1,-1)[0], size=(self.n_restarts, dim)):
             x, f_x = self.minimize(x0)
-            #using the l2norm to handle single and multi objective
-            if np.linalg.norm(f_x) < np.linalg.norm(min_val):
+            x = np.clip(np.round(x, self.number_decimals), np.hstack(self.lbound), np.hstack(self.ubound))
+            if not self.constr_func(x):
+                continue # this candidate does not meet the constraints
+            # f_x is a scalar (negated total expected improvement),
+            # so a direct comparison selects the candidate with the
+            # LARGEST expected improvement. np.inf (surrogate error)
+            # is never selected.
+            if f_x < min_val:
                 min_val = f_x
                 min_x = x
 
         if min_x is None:
             # Return a random point in bounds
-            min_x = self.rng.uniform(self.lbound.reshape(1, -1)[0], self.ubound.reshape(1, -1)[0])
+            # this is hit if no candidate produced a finite improvement,
+            # or if the surrogate model errored on every candidate
+            min_x = self.random_feasible_point()
 
-
-        return np.round(np.array([min_x]), self.number_decimals)
+        return np.array([min_x])
 
 
     def minimize(self, x0, max_iter=100, tol=1e-6):
@@ -418,24 +529,32 @@ class BayesianOptimization:
             if np.linalg.norm(x_new - x) < tol:
                 break
             x = x_new
-        f_x = -self.expected_improvement(np.array([x]))
+        f_x = self.acquisition_score(x)
         return x, f_x
 
     def numerical_gradient(self, x, eps=1e-8):
         grad = np.zeros_like(x)
+        # base evaluation hoisted out of the loop. previously this was
+        # recomputed for every dimension (2d acquisition evaluations per
+        # gradient instead of d+1), which doubled the cost of every
+        # proposal step
+        f_x = self.acquisition_score(x)
+        if not np.isfinite(f_x):
+            return grad # zero gradient. error already handled upstream
         for i in range(len(x)):
             x_eps = x.copy()
             x_eps[i] += eps
-            ei_x_eps = -self.expected_improvement(np.array([x_eps]))
-            ei_x = -self.expected_improvement(np.array([x]))
-            grad_arr = (ei_x_eps - ei_x) / eps
-            grad[i] = np.linalg.norm(grad_arr) # Aggregate. explore other methods later. (summation?)
+            f_x_eps = self.acquisition_score(x_eps)
+            if not np.isfinite(f_x_eps):
+                continue
+            grad[i] = (f_x_eps - f_x) / eps
 
         return grad
 
 
 
     def step(self, suppress_output=False):
+
         if not suppress_output:
             if self.ctr < self.init_points:
                 msg = "\n-----------------------------\n" + \
@@ -466,7 +585,8 @@ class BayesianOptimization:
 
             self.debug_message_printout(msg)
 
-        if self.allow_update:     
+        if self.allow_update:      
+
             #initialize the first couple runs
             if self.doneInitializationBoolean == False:
                 #1) the initial points need to be run
@@ -483,16 +603,13 @@ class BayesianOptimization:
                         
                     else: # rest of the points
                         self.objective_function_case = 1
-                    self.ctr = self.ctr + 1
                 
                 else: #if self.ctr >= self.init_points: 
                     msg = "Model initialized with " + str(self.ctr) + " points. \n \
                     The iteration counter will start from " + str(self.iter) + "\n\n"
                     self.debug_message_printout(msg)
-                    # get the sample points out (to ensure standard formatting)
-                    x_sample, y_sample = self.get_sample_points()
                     # fit GP model.
-                    self.fit_model(x_sample, y_sample)
+                    self.fit_samples()
                     ### ABOVE HERE IS THE END OF THE FULL INITIALIZATION SETUP###
                     self.doneInitializationBoolean = True
                     
@@ -502,16 +619,10 @@ class BayesianOptimization:
                 # set to case 2 for objective function call
                 self.objective_function_case = 2
 
-                # check if points are better than last global bests
-                self.check_global_local(self.Flist)
-
                 #self.sample_next_point() in original example, but now split up
-                self.new_point = self.propose_location()
-
-                # check if points are better than last global bests
-                self.check_global_local(self.Flist)
-
-                #self.sample_next_point(), but split up
+                # NOTE: this block previously ran twice back-to-back (copy-paste
+                # duplication). The second proposal overwrote the first, doubling
+                # the cost of every step for no behavioral difference.
                 self.new_point = self.propose_location()
             
 

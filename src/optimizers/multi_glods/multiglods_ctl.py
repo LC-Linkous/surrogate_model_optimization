@@ -35,13 +35,17 @@ except:# for local, unit testing
     from optimizers.multi_glods.multiglods_alg import select_pollcenter
 
 
-
 def one_time_init(NO_OF_VARS, LB, UB, TARGETS, E_TOL, R_TOL, MAXIT,
-                              BP, GP, SF, obj_func, constr_func, evaluate_threshold, THRESHOLD, number_decimals):        
+                              BP, GP, SF, obj_func, constr_func, evaluate_threshold, THRESHOLD, number_decimals):    
 
     LB = np.vstack(np.array(LB))
     UB = np.vstack(np.array(UB))
     TARGETS = np.vstack(np.array(TARGETS))
+
+    # Dec 2026: a step smaller than the last decimal place that is kept rounds back to the
+    # location it started from. stop there, instead of evaluating the same location again.
+    # comment out the next line to go back to the R_TOL that was passed in
+    R_TOL = max(R_TOL, 0.5*10.0**(-number_decimals))
 
     state = {'eval_done': 0, 'init': 1,
              'post_init': 0, 'main_loop': {'run': 0, 'init': 1},
@@ -71,6 +75,10 @@ def one_time_init(NO_OF_VARS, LB, UB, TARGETS, E_TOL, R_TOL, MAXIT,
            'search_loop': 0, 'poll_loop': 0, 'i': 0, 'sel_level': 0,
            'Flist': [], 'D': [], 'count_d': [], 'nd': [], 'maxit': MAXIT, 'number_decimals': number_decimals,
            'obj_func': obj_func, 'constr_func': constr_func}
+    # Dec 2026: the best evaluated location and its fitness. see f_eval_objective_call()
+    ctl['Gb'] = sys.maxsize*np.ones((NO_OF_VARS, 1))
+    ctl['F_Gb'] = sys.maxsize*np.ones((np.shape(TARGETS)[0], 1))
+
     init = []
     run_ctl = {'search_size': prob['n'], 'iter': 0,
                'iter_suc': 0, 'unsuc_consec': 0,
@@ -80,15 +88,110 @@ def one_time_init(NO_OF_VARS, LB, UB, TARGETS, E_TOL, R_TOL, MAXIT,
 
     return init, run_ctl, alg, prob, ctl, state
 
-def pre_objective_init_loop(ctl, prob):
+
+
+def check_convergence(ctl, alg, prob):
+    # Dec 28, 2025
+    # new function to check if convergence criteria are met.
+    # Returns True if converged, False otherwise.
+
+    converged = False
+    maxed = False
+    radius_converged = False
+    
+    # Check error tolerance (distance from target)
+    # Dec 2026: commented out, not deleted. Flist column 0 is the current poll center.
+    # if np.shape(ctl['Flist'])[0] > 0:
+    #     if len(np.shape(ctl['Flist'])) > 1:
+    #         best_eval = np.linalg.norm(ctl['Flist'][:,0])
+    #     else:
+    #         best_eval = np.linalg.norm(ctl['Flist'])
+    #     converged = best_eval < alg['err_tol_stop']
+    converged = np.linalg.norm(ctl['F_Gb']) < alg['err_tol_stop']
+    
+    # Check max iterations
+    maxed = ctl['objective_iter'] >= ctl['maxit']
+    
+    # Check radius tolerance
+    # Dec 2026: commented out, not deleted. 'active' and 'alfa' are scalars until a second
+    # point is added to the list, so this always fell into the except while the list held
+    # one point. It also returned False when no active point was left, so the run never ended.
+    # try:
+    #     # Check if active and alfa exist and have data
+    #     if np.shape(prob['active'])[0] > 0 and np.shape(prob['alfa'])[0] > 0:
+    #         active_alfa = logical_index_1d(prob['active'], prob['alfa'])
+    #         if np.shape(active_alfa)[0] > 0:
+    #             radius_converged = np.sum(active_alfa >= alg['tol_stop']) == 0
+    # except (IndexError, TypeError):
+    #     # If there's any issue checking radius convergence, default to False
+    #     radius_converged = False
+    if np.size(ctl['Flist']) > 0:
+        active = np.ravel(prob['active']) != 0
+        alfa = np.ravel(prob['alfa'])
+        radius_converged = not np.any(alfa[active] >= alg['tol_stop'])
+    
+    return converged or maxed or radius_converged
+
+
+def pre_objective_init_loop(ctl, prob, alg=None):
     init = {"x_ini": [], "alfa_aux": [], "radius_aux": []}
 
-    ctl['i'] = 0
-    if ctl['i'] <= np.shape(prob['Pini'])[1]:
+    # BUGFIX (June 2026): previously this function reset ctl['i'] to 0 and
+    # always proposed the FIRST Pini point (the lower-bound corner). If
+    # that point violated constr_F, the objective call was never marked,
+    # post_objective_init_loop() ended the init phase before ANY point had
+    # been evaluated, and prob['Plist']/ctl['Flist'] stayed empty with
+    # prob['alfa']/prob['active'] left as their scalar 0 placeholders from
+    # one_time_init(). The first poll step then crashed in
+    # select_domlevel():
+    #   ValueError: Calling nonzero on 0d arrays is not allowed.
+    # Now the initial point is selected feasibility-aware: infeasible Pini
+    # columns are skipped, and if EVERY Pini point is infeasible, x_ini is
+    # respawned at random in-bounds locations until a feasible point is
+    # found (matching the random respawn behavior of the swarm optimizers
+    # in the AntennaCAT set). The init phase therefore always evaluates at
+    # least one feasible point before the main loop starts.
+    # NOTE: 'alg' is optional for backwards compatibility. Without it,
+    # the bounds are unknown here and the original (reset to Pini column
+    # 0) behavior is used.
+    if alg is None:
+        ctl['i'] = 0
+        if ctl['i'] <= np.shape(prob['Pini'])[1]:
+            if np.shape(prob['Pini'])[0] == 1:
+                init['x_ini'] = prob['Pini']
+            else:
+                init['x_ini'] = np.vstack(prob['Pini'][:, ctl['i']])
+        return init, ctl
+
+    n_pini = np.shape(prob['Pini'])[1]
+
+    # advance ctl['i'] past infeasible Pini columns. for fully feasible
+    # problems ctl['i'] stays 0 and this matches the original behavior
+    while ctl['i'] < n_pini:
         if np.shape(prob['Pini'])[0] == 1:
-            init['x_ini'] = prob['Pini']
+            x_try = prob['Pini']
         else:
-            init['x_ini'] = np.vstack(prob['Pini'][:, ctl['i']])
+            x_try = np.vstack(prob['Pini'][:, ctl['i']])
+        if feasible(x_try, alg['ubound'], alg['lbound'], prob['n'], ctl):
+            init['x_ini'] = x_try
+            return init, ctl
+        ctl['i'] = ctl['i'] + 1
+
+    # every Pini point was infeasible. respawn at random in-bounds
+    # locations until a feasible point is found. cap ctl['i'] so the
+    # state machine's (ctl['i'] <= np.shape(prob['Pini'])[1]) gates
+    # stay open for the evaluation of the respawned point
+    ctl['i'] = n_pini
+    rng = default_rng()
+    x_rand = []
+    tries = 0
+    while tries < 1000:
+        tries = tries + 1
+        x_rand = alg['lbound'] + \
+            (alg['ubound'] - alg['lbound']) * rng.random((prob['n'], 1))
+        if feasible(x_rand, alg['ubound'], alg['lbound'], prob['n'], ctl):
+            break
+    init['x_ini'] = x_rand
 
     return init, ctl
 
@@ -174,6 +277,17 @@ def run_no_search_no_poll(ctl, run_ctl):
 def pre_objective_search(ctl, run_ctl, alg, prob):
     Psearch = prob['Psearch']
     xtemp = prob['xtemp']
+    
+    # CHECK CONVERGENCE BEFORE SETTING UP NEW SEARCH POINTS
+    if not ctl['poll_loop']:
+        # Before deciding to search, check if we've already converged
+        if check_convergence(ctl, alg, prob):
+            # Don't set up new search, don't modify xtemp
+            run_ctl['search'] = 0
+            prob['Psearch'] = Psearch
+            prob['xtemp'] = xtemp
+            return run_ctl, ctl, prob
+    
     if not ctl['poll_loop']:
         if not (run_ctl['iter'] or ctl['search_loop']) and \
             ((alg['search_freq'] == 0) or
@@ -258,6 +372,17 @@ def pre_objective_poll(prob, ctl, run_ctl, alg):
     xtemp = prob['xtemp']
     nd = ctl['nd']
 
+    # CHECK CONVERGENCE BEFORE SETTING UP NEW POLL POINTS
+    if run_ctl['poll'] and not (ctl['search_loop'] or ctl['poll_loop']):
+        if check_convergence(ctl, alg, prob):
+            # Don't set up new poll, don't modify xtemp
+            ctl['D'] = D
+            ctl['sel_level'] = sel_level
+            ctl['count_d'] = count_d
+            ctl['nd'] = nd
+            prob['xtemp'] = xtemp
+            return prob, ctl, run_ctl
+
     if run_ctl['poll'] and not (ctl['search_loop'] or ctl['poll_loop']):
         D = np.hstack([np.eye(prob['n']),-np.eye(prob['n'])])
 
@@ -296,7 +421,7 @@ def post_objective_poll(prob, ctl, run_ctl, alg):
     D = ctl['D']
     sel_level = ctl['sel_level']
     count_d = ctl['count_d']
-    xtemp = prob['xtemp']
+    xtemp = prob['xtemp'] # new proposed point/search/etc
     Ftemp = prob['Ftemp']
     nd = ctl['nd']
     if sel_level and run_ctl['poll'] and not (ctl['search_loop']) and \
@@ -365,20 +490,8 @@ def run_update(run_ctl, ctl, prob, alg, state):
                                            prob['alfa'],
                                            prob['alfa']*alg['beta_par'])
 
-    # return logical index in conditional
-    if (np.sum(logical_index_1d(prob['active'], prob['alfa']) >=
-               alg['tol_stop']) == 0) and not (ctl['poll_loop']
-                                               or ctl['search_loop']):
-
-        state['main_loop']['run'] = 0
-
-    # NOTE: this is a change from the original translation. 
-    #  Originally the counter was set to check
-    # if ctl['func_iter'] >= ctl['maxit']
-    # ['func_iter'] is a function iteration, but not how 
-    # how many times the objective function has been called. 
-
-    if ctl['objective_iter'] >= ctl['maxit']:
+    # Use the centralized convergence check
+    if check_convergence(ctl, alg, prob) and not (ctl['poll_loop'] or ctl['search_loop']):
         state['main_loop']['run'] = 0
 
     return run_ctl, prob, state
