@@ -177,7 +177,7 @@ class MainTest():
                                                       #              3 = absorbing,   4 = invisible
                         'BETA':  [0.5],              #Float constant controlling influence 
                                                       #       between the personal and global best positions
-                        'WEIGHTS': [[0.5, 0.7, 0.78]]} # always 3 values. 1: last location, 2: personal best, 3: global best
+                        'WEIGHTS': [[[0.5, 0.7, 0.78]]]} # always 3 values. 1: last location, 2: personal best, 3: global best
 
 
             self.sm_opt_df = pd.DataFrame(opt_params)
@@ -855,7 +855,10 @@ class MainTest():
         # is set up here. 
 
 
-        setup_sm_opt = surrogateOptimizer(self.LB, self.UB, self.TARGETS, self.sm_tol, self.sm_maxit,  
+        # NOTE: the model is fit to opt_F_Pb, which is already the DISTANCE from the target (or
+        # threshold). So the internal optimizer looks for a distance of 0. Passing in the
+        # targets here would apply them a second time.
+        setup_sm_opt = surrogateOptimizer(self.LB, self.UB, np.zeros(len(self.TARGETS)).tolist(), self.sm_tol, self.sm_maxit,  
                                                         obj_func=func_f, constr_func=self.constr_F, 
                                                         opt_df=self.sm_opt_df,
                                                         parent=self)
