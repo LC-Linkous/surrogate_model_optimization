@@ -49,6 +49,12 @@ from optimizers.surrogate_cat_quantum import swarm as cat_q_swarm               
 from optimizers.surrogate_chicken_swarm import swarm as chicken_swarm           # noqa: E402
 from optimizers.surrogate_chicken_2015_improved import swarm as chicken_i15_swarm   # noqa: E402
 from optimizers.surrogate_chicken_quantum import swarm as chicken_q_swarm       # noqa: E402
+from optimizers.surrogate_chicken_2022_improved import swarm as chicken_i22_swarm   # noqa: E402
+from optimizers.surrogate_qea import qea                                        # noqa: E402
+from optimizers.surrogate_ga import GeneticAlgorithm                            # noqa: E402
+from optimizers.surrogate_de import de                                          # noqa: E402
+from optimizers.surrogate_direct import direct                                  # noqa: E402
+from optimizers.surrogate_glods import glods                                    # noqa: E402
 from optimizers.multi_glods.surrogate_multi_glods import multi_glods            # noqa: E402
 from optimizers.surrogate_bayesian import BayesianOptimization                  # noqa: E402
 
@@ -69,7 +75,7 @@ from surrogate_model.lagrangian_polynomial_regression import LagrangianPolynomia
 CHICKENS = {'RN': 10, 'HN': 20, 'MN': 15, 'CN': 20, 'G': 70}
 
 
-def bayes_settings():
+def bayes_settings(n=None):
     # a new model for every optimizer, because the optimizer trains it.
     # NUM_RESTARTS is 25 in development_test.py; 5 keeps the tests fast
     return {'XI': 0.01, 'NUM_RESTARTS': 5, 'INIT_PTS': 1, 'SM_MODEL': PolynomialRegression(degree=5)}
@@ -77,22 +83,33 @@ def bayes_settings():
 
 # name: (class, settings, evaluations in a test run, can be the BASE optimizer of a surrogate model)
 OPTIMIZERS = {
-    'pso_python':      (pso_p_swarm, lambda: {'NO_OF_PARTICLES': 12, 'T_MOD': 0.65, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'VLIM': 0.5}, 200, True),
-    'pso_basic':       (pso_b_swarm, lambda: {'NO_OF_PARTICLES': 12, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'VLIM': 0.5}, 200, True),
-    'pso_quantum':     (pso_q_swarm, lambda: {'NO_OF_PARTICLES': 12, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'BETA': 0.5}, 200, True),
-    'cat_swarm':       (catswarm, lambda: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1, 'WEIGHTS': [2], 'VLIM': 1.5, 'MR': 0.02, 'SMP': 5, 'SRD': 0.45, 'CDC': 2, 'SPC': True}, 200, True),
-    'sand_cat':        (sand_cat_swarm, lambda: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1}, 200, True),
-    'cat_quantum':     (cat_q_swarm, lambda: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1, 'WEIGHTS': [2], 'MR': 0.02, 'SMP': 5, 'SRD': 0.45, 'CDC': 2, 'SPC': True, 'BETA': 0.5}, 200, True),
-    'chicken_swarm':   (chicken_swarm, lambda: dict(CHICKENS, BOUNDARY=1), 260, True),
-    'chicken_2015':    (chicken_i15_swarm, lambda: dict(CHICKENS, BOUNDARY=1, MIN_WEIGHT=0.4, MAX_WEIGHT=0.9, LEARNING_CONSTANT=0.4), 260, True),
-    'chicken_quantum': (chicken_q_swarm, lambda: dict(CHICKENS, BOUNDARY=1, BETA=0.5, QUANTUM_ROOSTERS=True), 260, True),
+    'pso_python':      (pso_p_swarm, lambda n: {'NO_OF_PARTICLES': 12, 'T_MOD': 0.65, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'VLIM': 0.5}, 200, True),
+    'pso_basic':       (pso_b_swarm, lambda n: {'NO_OF_PARTICLES': 12, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'VLIM': 0.5}, 200, True),
+    'pso_quantum':     (pso_q_swarm, lambda n: {'NO_OF_PARTICLES': 12, 'BOUNDARY': 1, 'WEIGHTS': [[0.7, 1.5, 0.5]], 'BETA': 0.5}, 200, True),
+    'cat_swarm':       (catswarm, lambda n: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1, 'WEIGHTS': [2], 'VLIM': 1.5, 'MR': 0.02, 'SMP': 5, 'SRD': 0.45, 'CDC': 2, 'SPC': True}, 200, True),
+    'sand_cat':        (sand_cat_swarm, lambda n: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1}, 200, True),
+    'cat_quantum':     (cat_q_swarm, lambda n: {'NO_OF_PARTICLES': 8, 'BOUNDARY': 1, 'WEIGHTS': [2], 'MR': 0.02, 'SMP': 5, 'SRD': 0.45, 'CDC': 2, 'SPC': True, 'BETA': 0.5}, 200, True),
+    'chicken_swarm':   (chicken_swarm, lambda n: dict(CHICKENS, BOUNDARY=1), 260, True),
+    'chicken_2015':    (chicken_i15_swarm, lambda n: dict(CHICKENS, BOUNDARY=1, MIN_WEIGHT=0.4, MAX_WEIGHT=0.9, LEARNING_CONSTANT=0.4), 260, True),
+    'chicken_quantum': (chicken_q_swarm, lambda n: dict(CHICKENS, BOUNDARY=1, BETA=0.5, QUANTUM_ROOSTERS=True), 260, True),
+    'chicken_2022':    (chicken_i22_swarm, lambda n: {'BOUNDARY': 1, 'RN': 15, 'HN': 35, 'MN': 35, 'CN': 15, 'G': 10, 'MIN_WEIGHT': 0.4, 'MAX_WEIGHT': 0.9, 'C1': 2, 'C2': 2, 'PED': 0.25}, 320, True),
+    'qea':             (qea, lambda n: {'NO_OF_REGISTERS': 11, 'BOUNDARY': 1, 'BITS_PER_VAR': 16, 'DELTA_THETA': 0.08}, 200, True),
+    # one gene with one feature per input, so that every individual is a location
+    'ga':              (GeneticAlgorithm, lambda n: {'POPULATION_SIZE': 30, 'NUM_GENES': 1, 'MAX_GENES': 1, 'NUM_FEATURES': n, 'MUTATION_RATE': 0.03, 'SCALE_FACTOR': 0.25,
+                                                     'SPAWN_CHANCE': 0.2, 'REMOVE_CHANCE': 0.03, 'MUTATE_ATTEMPTS': 1, 'CROSS_RATE': 0.7, 'VARIABLE_LENGTH': False}, 240, True),
+    'de':              (de, lambda n: {'POPULATION_SIZE': 20, 'BOUNDARY': 1, 'MUTATION_F': 0.7, 'CROSS_RATE': 0.8, 'STRATEGY': 1}, 200, True),
+    'direct':          (direct, lambda n: {'EPS': 1e-4}, 200, True),
+    'glods':           (glods, lambda n: {'BP': 0.5, 'GP': 1, 'SF': 2, 'R_TOL': 1e-6}, 200, True),
     # these two cannot be the base optimizer of a surrogate model (see development_test.py).
     # they run on their own, and as the inner optimizer
-    'multi_glods':     (multi_glods, lambda: {'BP': 0.5, 'GP': 1, 'SF': 1, 'R_TOL': 1e-6}, 200, False),
+    'multi_glods':     (multi_glods, lambda n: {'BP': 0.5, 'GP': 1, 'SF': 1, 'R_TOL': 1e-6}, 200, False),
     'bayesian':        (BayesianOptimization, bayes_settings, 30, False),
 }
 BASES = [name for name, o in OPTIMIZERS.items() if o[3]]
-ENDS_EARLY = {'multi_glods'}       # can finish by itself before maxit
+ENDS_EARLY = {'multi_glods', 'glods'}       # can finish by themselves before maxit
+# DIRECT cannot move a sample, so a sample that violates a constraint is given a penalty
+# and counted as an iteration without calling the objective function
+COUNTS_SKIPPED_SAMPLES = {'direct'}
 BOUNDARY_TYPES = [1, 2, 3, 4]      # 1 = random, 2 = reflecting, 3 = absorbing, 4 = invisible
 
 # the surrogate models, with the settings in development_test.py
@@ -180,7 +197,7 @@ class Parent:
     def fit_and_create_surogate(self, opt_M, opt_F_Pb, surrogateOptimizer):
         self.fit_model(opt_M, opt_F_Pb)
         self.rounds += 1
-        settings = OPTIMIZERS[self.inner][1]()
+        settings = OPTIMIZERS[self.inner][1](len(self.run.lb))
         return surrogateOptimizer([list(self.run.lb)], [list(self.run.ub)], np.zeros(len(self.run.targets)).tolist(),
                                   self.sm_tol, self.sm_maxit,
                                   obj_func=self.model_predict, constr_func=self.run.constr_func,
@@ -188,7 +205,7 @@ class Parent:
                                   parent=self)
 
     def get_surrogate_model_settings(self):
-        settings = OPTIMIZERS[self.inner][1]()
+        settings = OPTIMIZERS[self.inner][1](len(self.run.lb))
         return pd.DataFrame({k: [v] for k, v in settings.items()}), self.sm_tol, self.sm_maxit
 
     def debug_message_printout(self, txt):
@@ -218,7 +235,7 @@ class Run:
         self.maxit = default_maxit if maxit is None else maxit
         self.seed = seed
         self.parent = Parent(self, model, inner)
-        p = make_settings()
+        p = make_settings(len(lb))
         p.update(settings or {})
         np.random.seed(seed)                        # for any use of the global numpy generator
         with seeded(seed):
@@ -306,7 +323,10 @@ class Run:
         assert self.constraint(sol), 'the reported solution does not meet the constraints'
 
     def check_counts(self):
-        assert self.iter == len(self.calls), f'iter={self.iter} after {len(self.calls)} real objective function calls'
+        if self.name in COUNTS_SKIPPED_SAMPLES:
+            assert self.iter >= len(self.calls), f'iter={self.iter} after {len(self.calls)} real objective function calls'
+        else:
+            assert self.iter == len(self.calls), f'iter={self.iter} after {len(self.calls)} real objective function calls'
         if self.name not in ENDS_EARLY and self.opt.complete():
             boundary = int(self.opt.boundary) if hasattr(self.opt, 'boundary') else 0
             if boundary != 4:
@@ -385,8 +405,10 @@ def test_alone_maxit_of_one(name):
 # =====================================================================
 # 2. every base optimizer with a surrogate model
 # =====================================================================
-def surrogate_run(name, model, **kwargs):
+def surrogate_run(name, model, may_end_early=False, **kwargs):
     r = Run(name, model=model, **kwargs).loop().check_all()
+    if may_end_early and r.iter < r.maxit:
+        return r        # the target was met before the first surrogate round
     assert r.parent.rounds > 0, 'the surrogate model was never fitted, so this test checked nothing'
     assert r.parent.predictions > 0, 'the inner optimizer never searched the surrogate model'
     return r
@@ -431,7 +453,7 @@ def test_surrogate_threshold_modes(name, threshold):
     # 1 = less than or equal to the target, 2 = greater than or equal.
     # the targets are hard to meet, so that the run lasts long enough to use the model
     target = 0.001 if threshold == 1 else 889
-    surrogate_run(name, 'gaussian_process', targets=(target,), threshold=[threshold])
+    surrogate_run(name, 'gaussian_process', may_end_early=True, targets=(target,), threshold=[threshold])
 
 
 @pytest.mark.parametrize('name', BASES)

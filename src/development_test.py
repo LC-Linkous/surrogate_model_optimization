@@ -34,6 +34,12 @@ from optimizers.surrogate_chicken_2015_improved import swarm as chicken_i15_swar
 from optimizers.surrogate_chicken_quantum import swarm as chicken_q_swarm
 from optimizers.multi_glods.surrogate_multi_glods import multi_glods
 from optimizers.surrogate_bayesian import BayesianOptimization
+from optimizers.surrogate_chicken_2022_improved import swarm as chicken_i22_swarm
+from optimizers.surrogate_qea import qea as qea_registers
+from optimizers.surrogate_ga import GeneticAlgorithm
+from optimizers.surrogate_de import de as diff_evolution
+from optimizers.surrogate_direct import direct
+from optimizers.surrogate_glods import glods
 
 # SURROGATE MODEL OBJECTIVE FUNCTION FIT OPTIONS
 from surrogate_model.RBF_network import RBFNetwork
@@ -101,11 +107,19 @@ class MainTest():
         3: cat_swarm_python      4: sand_cat_python               5: cat_swarm_quantum
         6: chicken_swarm_python  7: 2015_improved_chicken_swarm   8: chicken_swarm_quantum
         9: multi_glods_python    10: bayesian_optimization_python
+        11: 2022_improved_chicken_swarm   12: qea_python   13: ga_python
+        14: de_python            15: DIRECT_python                16: GLODS_python
 
         NOTE: multi_glods_python and bayesian_optimization_python canNOT (currently) be used as a 
         base optimizer with a surrogate model optimizer. These can be used as the surrogate model optimizer.
         All models CAN be used stand-alone without a surrogate model. This is due to the state machine setup for 
         these two optimizers
+
+        NOTE: with a surrogate model, ga_python (13) and de_python (14) put an evaluated proposal into
+        the population if it is better than the worst member. GLODS_python (16) adds the proposal to its
+        next batch as a search point. DIRECT_python (15) only lets the proposal become the best result,
+        because a proposal is not the center of one of its rectangles.
+        ga_python uses the surrogate model only when VARIABLE_LENGTH is False.
         '''
 
         '''
@@ -387,6 +401,87 @@ class MainTest():
                         'SM_MODEL': [sm_bayes]}         # the surrogate model class object
             self.sm_opt_df = pd.DataFrame(opt_params)
             self.sm_opt  = BayesianOptimization 
+
+        elif SURROGATE_OPT_CHOICE == 11:
+            # 11: 2022_improved_chicken_swarm
+            # Constant variables
+            opt_params = {'BOUNDARY': [1],             # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing,   4 = invisible
+                        'RN': [15],                   # Total number of roosters
+                        'HN': [35],                   # Total number of hens
+                        'MN': [35],                   # Number of mother hens in total hens
+                        'CN': [15],                   # Total number of chicks
+                        'G': [10],                    # Reorganize groups every G steps
+                        'MIN_WEIGHT': [0.4],          # minimum weight
+                        'MAX_WEIGHT': [0.9],          # maximum weight
+                        'C1': [2],                    # PSO subgroup: personal best weight
+                        'C2': [2],                    # PSO subgroup: global best weight
+                        'PED': [0.25]}                # elimination-dispersal probability
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = chicken_i22_swarm
+
+        elif SURROGATE_OPT_CHOICE == 12:
+            # 12: qea_python
+            # Constant variables
+            opt_params = {'NO_OF_REGISTERS': [11],     # Number of registers
+                        'BOUNDARY': [1],              # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing,   4 = invisible
+                        'BITS_PER_VAR': [16],         # Qubits per input variable
+                        'DELTA_THETA': [0.08]}        # Rotation step (radians)
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = qea_registers
+
+        elif SURROGATE_OPT_CHOICE == 13:
+            # 13: ga_python
+            # Constant variables
+            opt_params = {'POPULATION_SIZE': [30],     # Number of individuals
+                        'NUM_GENES': [1],             # one gene, with one feature per input variable,
+                        'MAX_GENES': [1],             #    so that every individual is one location
+                        'NUM_FEATURES': [IN_VARS],
+                        'MUTATION_RATE': [0.03],
+                        'SCALE_FACTOR': [0.25],
+                        'SPAWN_CHANCE': [0.2],
+                        'REMOVE_CHANCE': [0.03],
+                        'MUTATE_ATTEMPTS': [1],
+                        'CROSS_RATE': [0.7],
+                        'VARIABLE_LENGTH': [False]}   # must be False to use a surrogate model
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = GeneticAlgorithm
+
+        elif SURROGATE_OPT_CHOICE == 14:
+            # 14: de_python
+            # Constant variables
+            opt_params = {'POPULATION_SIZE': [20],     # Number of vectors
+                        'BOUNDARY': [1],              # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing
+                        'MUTATION_F': [0.7],          # differential weight
+                        'CROSS_RATE': [0.8],          # crossover probability
+                        'STRATEGY': [1]}              # 1 = rand/1/bin, 2 = best/1/bin, 3 = current-to-best/1/bin
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = diff_evolution
+
+        elif SURROGATE_OPT_CHOICE == 15:
+            # 15: DIRECT_python
+            # Constant variables
+            opt_params = {'EPS': [1e-4]}               # Jones' epsilon
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = direct
+
+        elif SURROGATE_OPT_CHOICE == 16:
+            # 16: GLODS_python
+            # Constant variables
+            opt_params = {'BP': [0.5],                 # Beta Par
+                        'GP': [1],                    # Gamma Par
+                        'SF': [2],                    # Search Frequency
+                        'R_TOL': [10**-6]}            # radius tolerance
+
+            self.sm_opt_df = pd.DataFrame(opt_params)
+            self.sm_opt  = glods
 
         else:
             print("unknown surrogate model selected with option: " + str(BASE_OPT_CHOICE))
@@ -804,6 +899,129 @@ class MainTest():
                                     obj_threshold=self.THRESHOLD, 
                                     useSurrogateModel=False, 
                                     surrogateOptimizer=None)   
+
+        elif BASE_OPT_CHOICE == 11:
+            # 11: 2022_improved_chicken_swarm
+            # Constant variables
+            opt_params = {'BOUNDARY': [1],             # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing,   4 = invisible
+                        'RN': [15],                   # Total number of roosters
+                        'HN': [35],                   # Total number of hens
+                        'MN': [35],                   # Number of mother hens in total hens
+                        'CN': [15],                   # Total number of chicks
+                        'G': [10],                    # Reorganize groups every G steps
+                        'MIN_WEIGHT': [0.4],          # minimum weight
+                        'MAX_WEIGHT': [0.9],          # maximum weight
+                        'C1': [2],                    # PSO subgroup: personal best weight
+                        'C2': [2],                    # PSO subgroup: global best weight
+                        'PED': [0.25]}                # elimination-dispersal probability
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = chicken_i22_swarm(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
+
+        elif BASE_OPT_CHOICE == 12:
+            # 12: qea_python
+            # Constant variables
+            opt_params = {'NO_OF_REGISTERS': [11],     # Number of registers
+                        'BOUNDARY': [1],              # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing,   4 = invisible
+                        'BITS_PER_VAR': [16],         # Qubits per input variable
+                        'DELTA_THETA': [0.08]}        # Rotation step (radians)
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = qea_registers(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
+
+        elif BASE_OPT_CHOICE == 13:
+            # 13: ga_python
+            # Constant variables
+            opt_params = {'POPULATION_SIZE': [30],     # Number of individuals
+                        'NUM_GENES': [1],             # one gene, with one feature per input variable,
+                        'MAX_GENES': [1],             #    so that every individual is one location
+                        'NUM_FEATURES': [IN_VARS],
+                        'MUTATION_RATE': [0.03],
+                        'SCALE_FACTOR': [0.25],
+                        'SPAWN_CHANCE': [0.2],
+                        'REMOVE_CHANCE': [0.03],
+                        'MUTATE_ATTEMPTS': [1],
+                        'CROSS_RATE': [0.7],
+                        'VARIABLE_LENGTH': [False]}   # must be False to use a surrogate model
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = GeneticAlgorithm(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
+
+        elif BASE_OPT_CHOICE == 14:
+            # 14: de_python
+            # Constant variables
+            opt_params = {'POPULATION_SIZE': [20],     # Number of vectors
+                        'BOUNDARY': [1],              # int boundary 1 = random,      2 = reflecting
+                                                      #              3 = absorbing
+                        'MUTATION_F': [0.7],          # differential weight
+                        'CROSS_RATE': [0.8],          # crossover probability
+                        'STRATEGY': [1]}              # 1 = rand/1/bin, 2 = best/1/bin, 3 = current-to-best/1/bin
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = diff_evolution(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
+
+        elif BASE_OPT_CHOICE == 15:
+            # 15: DIRECT_python
+            # Constant variables
+            opt_params = {'EPS': [1e-4]}               # Jones' epsilon
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = direct(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
+
+        elif BASE_OPT_CHOICE == 16:
+            # 16: GLODS_python
+            # Constant variables
+            opt_params = {'BP': [0.5],                 # Beta Par
+                        'GP': [1],                    # Gamma Par
+                        'SF': [2],                    # Search Frequency
+                        'R_TOL': [10**-6]}            # radius tolerance
+
+            opt_df = pd.DataFrame(opt_params)
+            self.b_opt = glods(LB, UB, TARGETS, TOL, MAXIT,
+                                    func_F, constr_F,
+                                    opt_df,
+                                    parent=parent,
+                                    evaluate_threshold=self.evaluate_threshold,
+                                    obj_threshold=self.THRESHOLD,
+                                    useSurrogateModel=useSurrogateModel,
+                                    surrogateOptimizer=self.sm_opt)
 
         else:
             print("unknown surrogate model selected with option: " + str(BASE_OPT_CHOICE))

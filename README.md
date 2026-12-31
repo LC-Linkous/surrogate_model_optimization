@@ -14,6 +14,11 @@ For the specifics of each optimizer, refer to their repository or branch. The or
 | [sweep_python](https://github.com/LC-Linkous/sweep_python)  | *alternates in base repo | -  | - |
 | [bayesian optimization_python](https://github.com/LC-Linkous/bayesian_optimization_python)  | -| - | *interchangeable surrogate models <br> included in base repo |
 | [multi_glods_python](https://github.com/LC-Linkous/multi_glods_python)| GLODS <br> DIRECT | - | multiGLODS option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization)|
+| [GLODS_python](https://github.com/LC-Linkous/GLODS_python) | - | - | option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization)|
+| [DIRECT_python](https://github.com/LC-Linkous/DIRECT_python) | - | - | option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization)|
+| [ga_python](https://github.com/LC-Linkous/ga_python) | - | - | option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization) <br> (fixed-length individuals only)|
+| [de_python](https://github.com/LC-Linkous/de_python) | - | - | option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization)|
+| [qea_python](https://github.com/LC-Linkous/qea_python) | - | - | option in [surrogate_model_optimization](https://github.com/LC-Linkous/surrogate_model_optimization)|
 
 
 
@@ -88,11 +93,19 @@ A the top of the file, there are three `CONSTANTS` used to set integer values fo
         0: pso_python            1: pso_basic                     2: pso_quantum
         3: cat_swarm_python      4: sand_cat_python               5: cat_swarm_quantum
         6: chicken_swarm_python  7: 2015_improved_chicken_swarm   8: chicken_swarm_quantum
-        9: multi_glods_python
+        9: multi_glods_python    10: bayesian_optimization_python
+        11: 2022_improved_chicken_swarm   12: qea_python   13: ga_python
+        14: de_python            15: DIRECT_python                16: GLODS_python
 
         NOTE: multi_glods_python canNOT (currently) be used as a base optimizer with 
         a surrogate model optimizer. It can be used as the surrogate model optimizer.
         All models CAN be used stand-alone without a surrogate model 
+
+        NOTE: with a surrogate model, ga_python (13) and de_python (14) put an evaluated proposal into
+        the population if it is better than the worst member. GLODS_python (16) adds the proposal to its
+        next batch as a search point. DIRECT_python (15) only lets the proposal become the best result,
+        because a proposal is not the center of one of its rectangles.
+        ga_python uses the surrogate model only when VARIABLE_LENGTH is False.
         '''
 
         '''
@@ -437,11 +450,19 @@ To select optimizers and approximators:
         0: pso_python            1: pso_basic                     2: pso_quantum
         3: cat_swarm_python      4: sand_cat_python               5: cat_swarm_quantum
         6: chicken_swarm_python  7: 2015_improved_chicken_swarm   8: chicken_swarm_quantum
-        9: multi_glods_python
+        9: multi_glods_python    10: bayesian_optimization_python
+        11: 2022_improved_chicken_swarm   12: qea_python   13: ga_python
+        14: de_python            15: DIRECT_python                16: GLODS_python
 
         NOTE: multi_glods_python canNOT (currently) be used as a base optimizer with 
         a surrogate model optimizer. It can be used as the surrogate model optimizer.
         All models CAN be used stand-alone without a surrogate model 
+
+        NOTE: with a surrogate model, ga_python (13) and de_python (14) put an evaluated proposal into
+        the population if it is better than the worst member. GLODS_python (16) adds the proposal to its
+        next batch as a search point. DIRECT_python (15) only lets the proposal become the best result,
+        because a proposal is not the center of one of its rectangles.
+        ga_python uses the surrogate model only when VARIABLE_LENGTH is False.
         '''
 
         '''
@@ -468,6 +489,8 @@ To change the default values of the optimizers or approximation functions, they 
 The `tests` folder has checks of the optimizer state machines and of the surrogate model loop. They do not measure how well an optimizer searches, or whether a surrogate model helps. They check the rules that every run has to follow: the run ends, `iter` counts the calls of the real objective function, the reported best was really evaluated with the real objective function (a value predicted by the surrogate model is never reported as a result), nothing outside the bounds or the constraints is evaluated, and failed evaluations are counted and never scored.
 
 The checks cover every optimizer on its own, every base optimizer with each of the ten surrogate models, and every optimizer as the internal optimizer that searches the model.
+
+DIRECT is the one exception to the `iter` rule. It cannot move a sample, so a sample that violates a constraint is given a penalty and counted in `iter` without a call of the objective function. GLODS and multi_glods can end by themselves before the iteration limit.
 
 To run them from the top folder of the repo:
 
